@@ -70,6 +70,8 @@ def main(argv=None) -> int:
     parser.add_argument("--frames", type=int, default=600)
     parser.add_argument("--no-audio", action="store_true", help="关闭背景音乐与音效")
     parser.add_argument("--no-voice", action="store_true", help="关闭语音开始")
+    parser.add_argument("--view", choices=["pygame", "tk"], default="pygame",
+                        help="前端实现：pygame 游戏画面 / tk 训练仪表盘")
     args = parser.parse_args(argv)
 
     if args.selftest:
@@ -77,12 +79,19 @@ def main(argv=None) -> int:
 
     from core.game_model import GameModel
     from presenter.game_presenter import GamePresenter
-    from view.pygame_view import PygameView
 
     from audio.sound import SoundManager
     from audio.voice import VoiceStartListener
 
-    view = PygameView()
+    if args.view == "tk":
+        from view.tk_view import TkView
+
+        view = TkView()
+    else:
+        from view.pygame_view import PygameView
+
+        view = PygameView()
+
     control = build_control(args.control, args.camera_index)
 
     sound = SoundManager(

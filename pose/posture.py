@@ -26,6 +26,23 @@ def angle_at(a: Point, b: Point, c: Point) -> float:
     return math.degrees(math.acos(cos))
 
 
+def angle_at_3d(a, b, c) -> float:
+    """三维版本：输入为 (x, y, z) 元组，返回以 b 为顶点的夹角（度）。
+
+    使用 MediaPipe 的 world landmarks（米制 3D 坐标）计算，
+    比 2D 投影更不受摄像头倾斜和透视影响。
+    """
+    v1x, v1y, v1z = a[0] - b[0], a[1] - b[1], a[2] - b[2]
+    v2x, v2y, v2z = c[0] - b[0], c[1] - b[1], c[2] - b[2]
+    n1 = math.sqrt(v1x * v1x + v1y * v1y + v1z * v1z)
+    n2 = math.sqrt(v2x * v2x + v2y * v2y + v2z * v2z)
+    if n1 < 1e-6 or n2 < 1e-6:
+        return 180.0
+    cos = (v1x * v2x + v1y * v2y + v1z * v2z) / (n1 * n2)
+    cos = max(-1.0, min(1.0, cos))
+    return math.degrees(math.acos(cos))
+
+
 class ElbowFormAnalyzer:
     """把手肘角度序列变成"俯卧撑次数 + 动作到位与否"。
 

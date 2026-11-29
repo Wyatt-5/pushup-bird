@@ -17,3 +17,7 @@ docs/*.png
 !docs/shot_noperson.png
 !docs/ui_death2.png
 !docs/ui_panel2.png
+!docs/ui_dashboard.png
+!docs/ui_dashboard_cam.png
+!docs/ui_dashboard_pygame.png
+!docs/ui_menu_mode.png

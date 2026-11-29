@@ -56,6 +56,9 @@ PUSHUP_MIN_INTERVAL: float = 0.30
 # ---------------- 摄像头 ----------------
 # 可通过 tools/camera_check.py 查询本机可用的设备编号
 CAMERA_INDEX: int = 0
+
+# 姿态模型精度：lite（最快）/ full（更准）/ heavy（最准，较慢）
+POSE_MODEL: str = "full"
 CAMERA_GAIN: float = 1.0        # 小鸟相对眼睛位移的放大倍数（1.0 = 完全贴合）
 BIRD_X_MIN: int = 100           # AR 模式下小鸟水平活动范围
 BIRD_X_MAX: int = 700

@@ -26,6 +26,9 @@ TEXT_MUTED = (128, 108, 88)
 ACCENT = (245, 166, 35)
 ACCENT_DARK = (200, 130, 20)
 SHADOW = (0, 0, 0, 70)
+OK_GREEN = (74, 154, 82)
+BAD_RED = (198, 92, 84)
+TRACK_BG = (245, 241, 231)
 
 
 class PygameView:
@@ -46,6 +49,8 @@ class PygameView:
         self._cam_surface: Optional[pygame.Surface] = None
         self._cam_seq: int = -1
         self._start_button: Optional[pygame.Rect] = None
+        self._mode_button: Optional[pygame.Rect] = None
+        self.dashboard: bool = False
 
         self.gameover_img: Optional[pygame.Surface] = None
         try:
@@ -95,9 +100,13 @@ class PygameView:
                     commands.append("restart")
                 elif event.key == pygame.K_F1:
                     commands.append("toggle_debug")
+                elif event.key == pygame.K_TAB:
+                    self.dashboard = not self.dashboard
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if self._start_button is not None and self._start_button.collidepoint(event.pos):
                     commands.append("confirm")
+                elif self._mode_button is not None and self._mode_button.collidepoint(event.pos):
+                    self.dashboard = not self.dashboard
         return commands
 
     def read_move_keys(self):
@@ -135,11 +144,15 @@ class PygameView:
     # 主渲染
     # ------------------------------------------------------------------
     def render(self, snap: GameSnapshot, hud: Dict) -> None:
-        is_ar = hud.get("camera_frame") is not None
-        self._draw_world(snap, hud, is_ar)
-        self._present_scene(snap)
-        self._draw_hud(snap, hud)
-        self._draw_overlays(snap, hud)
+        if self.dashboard:
+            self._draw_dashboard(snap, hud)
+            self._draw_dashboard_overlays(snap, hud)
+        else:
+            is_ar = hud.get("camera_frame") is not None
+            self._draw_world(snap, hud, is_ar)
+            self._present_scene(snap)
+            self._draw_hud(snap, hud)
+            self._draw_overlays(snap, hud)
         pygame.display.flip()
 
     def _present_scene(self, snap: GameSnapshot) -> None:
@@ -346,6 +359,224 @@ class PygameView:
     # ------------------------------------------------------------------
     # 覆盖层
     # ------------------------------------------------------------------
+    # 专业模式（轨迹预览）
+    # ------------------------------------------------------------------
+    FIELD = pygame.Rect(48, 88, 864, 356)
+
+    def _draw_dashboard(self, snap: GameSnapshot, hud: Dict) -> None:
+        self.screen.fill((247, 244, 236))
+
+        title = self.font_mid.render("专业模式", True, TEXT_DARK)
+        self.screen.blit(title, (48, 26))
+        hint = self.font_small.render("跟着这条曲线走", True, TEXT_MUTED)
+        self.screen.blit(hint, (48 + title.get_width() + 18, 34))
+
+        back = self.font_small.render("返回游戏（Tab）", True, TEXT_MUTED)
+        back_rect = back.get_rect()
+        back_rect.topright = (config.SCREEN_W - 48, 34)
+        self.screen.blit(back, back_rect)
+        pygame.draw.line(self.screen, (200, 186, 166),
+                         (back_rect.left, back_rect.bottom + 2),
+                         (back_rect.right, back_rect.bottom + 2), 1)
+        self._mode_button = back_rect.inflate(16, 16)
+
+        pygame.draw.line(self.screen, (214, 202, 180), (48, 68), (config.SCREEN_W - 48, 68), 2)
+
+        self._draw_curve(snap)
+        self._draw_stats(snap, hud)
+
+        foot = self.font_small.render("Tab 返回游戏    F1 关节点    ESC 退出", True, TEXT_MUTED)
+        foot_rect = foot.get_rect()
+        foot_rect.center = (config.SCREEN_W // 2, config.SCREEN_H - 22)
+        self.screen.blit(foot, foot_rect)
+
+    # ------------------------------------------------------------------
+    def _to_field(self, screen_x: float, screen_y: float):
+        field = self.FIELD
+        return (
+            field.x + int(screen_x * field.w / float(config.SCREEN_W)),
+            field.y + int(screen_y * field.h / float(config.SCREEN_H)),
+        )
+
+    def _dashed_polyline(self, points, color, width: int = 2,
+                         dash: int = 9, gap: int = 7) -> None:
+        """沿折线画虚线（pygame 没有现成的虚线折线）。"""
+        if len(points) < 2:
+            return
+        period = dash + gap
+        travelled = 0.0
+
+        for index in range(len(points) - 1):
+            x0, y0 = points[index]
+            x1, y1 = points[index + 1]
+            seg = math.hypot(x1 - x0, y1 - y0)
+            if seg <= 0:
+                continue
+
+            step = 0.0
+            while step < seg:
+                phase = (travelled + step) % period
+                if phase < dash:
+                    run = min(dash - phase, seg - step)
+                    t0 = step / seg
+                    t1 = min(step + run, seg) / seg
+                    pygame.draw.line(
+                        self.screen, color,
+                        (x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0),
+                        (x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1),
+                        width,
+                    )
+                    step += run
+                else:
+                    step += min(period - phase, seg - step)
+
+            travelled += seg
+
+    def _target_y_at(self, snap: GameSnapshot, screen_x: float):
+        """在轨迹上插值出玩家所在横坐标对应的目标高度。"""
+        points = snap.trajectory
+        if not points:
+            return None
+        for k in range(len(points) - 1):
+            x0, y0 = points[k]
+            x1, y1 = points[k + 1]
+            if x0 <= screen_x <= x1:
+                if x1 == x0:
+                    return y0
+                t = (screen_x - x0) / (x1 - x0)
+                return y0 + (y1 - y0) * t
+        return points[-1][1] if screen_x > points[-1][0] else points[0][1]
+
+    def _draw_motion_guides(self, snap: GameSnapshot) -> None:
+        """绘制会向左移动的参照物，让"世界在滚动"看得见。
+
+        1. 每 160 世界像素一条竖向刻度线；
+        2. 每根柱子一条竖直标记，标出它的缝隙开口。
+        """
+        field = self.FIELD
+
+        # 滚动刻度：对齐世界坐标，随 scroll_offset 一起左移
+        step = 160
+        start = int(snap.scroll_offset // step) * step
+        world = start
+        while world <= snap.scroll_offset + config.SCREEN_W:
+            screen_x = world - snap.scroll_offset
+            fx, _ = self._to_field(screen_x, 0)
+            if field.x <= fx <= field.right:
+                pygame.draw.line(self.screen, (232, 226, 212),
+                                 (fx, field.y + 4), (fx, field.bottom - 4), 1)
+            world += step
+
+        # 柱子标记：缝隙开口的上下端点
+        for pipe in snap.pipes:
+            screen_x = pipe.screen_x + config.PIPE_W / 2
+            fx, _ = self._to_field(screen_x, 0)
+            if not (field.x <= fx <= field.right):
+                continue
+            _, top = self._to_field(0, pipe.gap_top)
+            _, bottom = self._to_field(0, pipe.gap_bottom)
+            pygame.draw.line(self.screen, (150, 196, 152),
+                             (fx, top), (fx, bottom), 2)
+            pygame.draw.line(self.screen, (150, 196, 152), (fx - 6, top), (fx + 6, top), 3)
+            pygame.draw.line(self.screen, (150, 196, 152), (fx - 6, bottom), (fx + 6, bottom), 3)
+
+    def _draw_curve(self, snap: GameSnapshot) -> None:
+        """把后续柱子的中心点连成一条曲线，玩家跟着它走。"""
+        field = self.FIELD
+
+        self._draw_motion_guides(snap)
+
+        points = snap.trajectory
+        if not points:
+            return
+
+        # 玩家所在竖线
+        px, _ = self._to_field(snap.bird_x, 0)
+
+        # 已过去的段落画淡，前方待跟随的段落画实，突出"可预知"的部分
+        past, future = [], []
+        for sx, sy in points:
+            target_list = future if sx >= snap.bird_x else past
+            target_list.append(self._to_field(sx, sy))
+        if len(past) > 1:
+            pygame.draw.lines(self.screen, (206, 200, 186), False, past, 3)
+        if len(future) > 1:
+            pygame.draw.lines(self.screen, OK_GREEN, False, future, 4)
+
+        # 缝隙的上下边界：碰到即出局，用虚线提示不可触碰的范围
+        half = config.GAP_HEIGHT / 2.0
+        field = self.FIELD
+        for offset in (-half, half):
+            edge = []
+            for sx, sy in points:
+                fx, fy = self._to_field(sx, min(max(sy + offset, 0.0), float(config.SCREEN_H)))
+                edge.append((fx, max(field.y, min(field.bottom, fy))))
+            self._dashed_polyline(edge, (212, 150, 138), width=2, dash=9, gap=7)
+        for y in range(field.y + 6, field.bottom - 6, 18):
+            pygame.draw.line(self.screen, (214, 206, 190), (px, y), (px, y + 9), 1)
+
+        target = self._target_y_at(snap, snap.bird_x)
+        _, ty = self._to_field(0, target if target is not None else snap.bird_y)
+        _, by = self._to_field(0, snap.bird_y)
+
+        inside = target is not None and abs(snap.bird_y - target) <= config.GAP_HEIGHT / 2
+        color = OK_GREEN if inside else BAD_RED
+
+        # 目标点在曲线上的位置，以及与玩家的连线（直观显示偏差）
+        if target is not None:
+            pygame.draw.line(self.screen, (170, 200, 172), (px, ty), (px, by), 2)
+            pygame.draw.circle(self.screen, OK_GREEN, (px, ty), 5)
+        # 玩家标记
+        pygame.draw.circle(self.screen, color, (px, by), 12)
+        pygame.draw.circle(self.screen, (255, 255, 255), (px, by), 12, 3)
+
+    # ------------------------------------------------------------------
+    def _draw_stats(self, snap: GameSnapshot, hud: Dict) -> None:
+        """底部数值区：横向排列，只用竖线分隔。"""
+        top = 470
+        pygame.draw.line(self.screen, (214, 202, 180), (48, top), (config.SCREEN_W - 48, top), 2)
+
+        entries = [
+            ("分数", str(snap.score), ACCENT_DARK, True),
+            ("俯卧撑", str(hud.get("pushup_count", 0)), ACCENT_DARK, True),
+            ("速度", f"{snap.speed:.0f}", TEXT_DARK, False),
+            ("幅度", f"{hud.get('amplitude', 0.0):.2f}", TEXT_DARK, False),
+            ("手肘", hud.get("form_text") or "--", TEXT_DARK, False),
+        ]
+
+        width = (config.SCREEN_W - 96) / len(entries)
+        for index, (label, value, color, big) in enumerate(entries):
+            cx = int(48 + width * (index + 0.5))
+
+            if "键盘模式" in value:
+                value, color = "--", TEXT_DARK
+            if label == "手肘" and value != "--":
+                color = OK_GREEN if hud.get("form_ok", True) else BAD_RED
+
+            self._text(label, self.font_small, (cx, top + 22), TEXT_MUTED)
+            self._text(value, self.font_big if big else self.font_mid,
+                       (cx, top + 62), color, bold=big)
+
+            if index:
+                x = int(48 + width * index)
+                pygame.draw.line(self.screen, (226, 216, 198), (x, top + 10), (x, top + 98), 1)
+
+    def _draw_dashboard_overlays(self, snap: GameSnapshot, hud: Dict) -> None:
+        if not hud.get("started", True):
+            text = "按 空格 开始" if hud.get("can_start", True) else "没检测到你，请站到摄像头前"
+            color = TEXT_DARK if hud.get("can_start", True) else BAD_RED
+            self._text(text, self.font_mid, (config.SCREEN_W // 2, 560), color)
+            return
+
+        if hud.get("countdown", 0) > 0:
+            self._text(str(hud["countdown"]), self.font_count,
+                       (config.SCREEN_W // 2, 266), ACCENT_DARK, bold=True)
+            return
+
+        if snap.game_over and hud.get("show_panel", True):
+            self._draw_gameover(snap)
+
+    # ------------------------------------------------------------------
     def _draw_overlays(self, snap: GameSnapshot, hud: Dict) -> None:
         if not hud.get("started", True):
             self._draw_ready_menu(hud)
@@ -364,8 +595,8 @@ class PygameView:
         self._start_button = None
         can_start = hud.get("can_start", True)
 
-        panel = pygame.Rect(0, 0, 560, 324)
-        panel.center = (config.SCREEN_W // 2, config.SCREEN_H // 2 - 16)
+        panel = pygame.Rect(0, 0, 560, 404)
+        panel.center = (config.SCREEN_W // 2, config.SCREEN_H // 2 - 8)
         self._draw_card(panel, fill=(255, 252, 240, 242))
         cx = panel.centerx
 
@@ -375,7 +606,7 @@ class PygameView:
 
         if can_start:
             button = pygame.Rect(0, 0, 300, 64)
-            button.center = (cx, panel.y + 156)
+            button.center = (cx, panel.y + 148)
             hovered = button.collidepoint(pygame.mouse.get_pos())
             self._draw_card(
                 button,
@@ -385,7 +616,8 @@ class PygameView:
             self._text("开 始 游 戏", self.font_mid, button.center, TEXT_DARK, bold=True)
             self._start_button = button
             self._text("空格 或 对麦克风说「开始」", self.font_small,
-                       (cx, panel.y + 208), TEXT_MUTED)
+                       (cx, panel.y + 196), TEXT_MUTED)
+
         else:
             self._text("没检测到你", self.font_mid, (cx, panel.y + 150), (198, 60, 52),
                        bold=True)
@@ -394,13 +626,26 @@ class PygameView:
             self._text("识别到之后按 空格 开始", self.font_small,
                        (cx, panel.y + 212), TEXT_MUTED)
 
+        # 专业模式切换按钮
+        mode_btn = pygame.Rect(0, 0, 300, 46)
+        mode_btn.center = (cx, panel.y + 244)
+        mode_hover = mode_btn.collidepoint(pygame.mouse.get_pos())
+        self._draw_card(
+            mode_btn,
+            fill=(240, 232, 214, 255) if mode_hover else (250, 244, 230, 255),
+            border=(150, 120, 86), radius=14, border_w=2,
+        )
+        self._text("专 业 模 式", self.font_mid,
+                   mode_btn.center, (120, 92, 60), bold=True)
+        self._mode_button = mode_btn
+
         voice = hud.get("voice_status", "")
         if voice:
-            self._text(f"语音：{voice}", self.font_small, (cx, panel.y + 248), (120, 140, 120))
+            self._text(f"语音：{voice}", self.font_small, (cx, panel.y + 288), (120, 140, 120))
 
-        self._rule(panel.x + 40, panel.right - 40, panel.y + 268)
-        self._text("F1 显示关节点      ESC 退出", self.font_small,
-                   (cx, panel.y + 292), TEXT_MUTED)
+        self._rule(panel.x + 40, panel.right - 40, panel.y + 314)
+        self._text("Tab 切换专业模式    F1 关节点    ESC 退出", self.font_small,
+                   (cx, panel.y + 340), TEXT_MUTED)
 
     def _draw_countdown(self, hud: Dict) -> None:
         panel = pygame.Rect(0, 0, 220, 220)

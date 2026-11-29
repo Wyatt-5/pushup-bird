@@ -36,6 +36,7 @@ class GameSnapshot:
     death_t: float
     shake: float
     pipes: List[PipeView]
+    trajectory: List[tuple]
     score: int
     speed: float
     amplitude: float
@@ -93,6 +94,18 @@ class GameModel:
             margin = config.AR_GAP_MARGIN
             return half + margin, config.SCREEN_H - half - margin
         return config.GAP_CENTER_MIN, config.GAP_CENTER_MAX
+
+    def gap_trajectory(self, step: float = 12.0) -> List[tuple]:
+        """采样可见范围内的缝隙中心，得到一条屏幕坐标下的轨迹。
+
+        View 用它画出"接下来要跟的那条曲线"，玩家可以提前预判走势。
+        """
+        points = []
+        x = 0.0
+        while x <= config.SCREEN_W:
+            points.append((x, self.gap_center(self.scroll_offset + x)))
+            x += step
+        return points
 
     def gap_center(self, world_x: float) -> float:
         """缝隙中心随世界坐标做正弦摆动，形成上下起伏的通道。"""
@@ -257,6 +270,7 @@ class GameModel:
             death_t=self.death_t,
             shake=shake,
             pipes=pipe_views,
+            trajectory=self.gap_trajectory(),
             score=self.score,
             speed=self.speed,
             amplitude=self.amplitude,

@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -22,13 +23,29 @@ from typing import Optional, Sequence
 import config
 from control.base import ControlSource, ControlState
 from core.signal import ExpSmoother, PushupCounter, clamp
-from pose.posture import ElbowFormAnalyzer, angle_at
+from pose.posture import ElbowFormAnalyzer, angle_at, angle_at_3d
 
-# 姿态模型文件（随项目一起提交，约 5.5MB）
-MODEL_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "assets", "models", "pose_landmarker_lite.task",
+# 可选的姿态模型：精度越高越慢
+MODEL_FILES = {
+    "lite": "pose_landmarker_lite.task",
+    "full": "pose_landmarker_full.task",
+    "heavy": "pose_landmarker_heavy.task",
+}
+MODELS_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "models"
 )
+
+
+def resolve_model_path() -> str:
+    """按 config.POSE_MODEL 选择模型，缺失时回退到 lite。"""
+    want = getattr(config, "POSE_MODEL", "full")
+    path = os.path.join(MODELS_DIR, MODEL_FILES.get(want, MODEL_FILES["lite"]))
+    if os.path.exists(path):
+        return path
+    return os.path.join(MODELS_DIR, MODEL_FILES["lite"])
+
+
+MODEL_PATH = resolve_model_path()
 
 
 class CameraControlSource(ControlSource):
@@ -50,10 +67,14 @@ class CameraControlSource(ControlSource):
         gain: float = 1.0,
         up_angle: float = 150.0,
         down_angle: float = 95.0,
+        min_arm_span: float = 0.12,
+        max_angle_jump: float = 40.0,
     ) -> None:
         self.camera_index = camera_index
         self.mirror = mirror
         self.min_visibility = min_visibility
+        self.min_arm_span = min_arm_span
+        self.max_angle_jump = max_angle_jump
         self.process_height = process_height
         self.detect_interval = max(1, int(detect_interval))
         self.gain = gain
@@ -62,6 +83,8 @@ class CameraControlSource(ControlSource):
 
         self._smooth_x = ExpSmoother(alpha=smooth_alpha)
         self._smooth_y = ExpSmoother(alpha=smooth_alpha)
+        self._smooth_angle = ExpSmoother(alpha=0.35)
+        self._active_side = 0
 
         # 手肘（姿势矫正）—— 受视场角限制，默认由 config 关掉
         self._elbow_enabled = bool(getattr(config, "ENABLE_ELBOW_FEATURE", False))
@@ -94,6 +117,7 @@ class CameraControlSource(ControlSource):
 
         self._frame_index: int = 0
         self._timestamp_ms: int = 0
+        self.stats = {"detect": 0, "dropped": 0, "side_switch": 0}
         self._last_detect_at: float = 0.0
 
         # 背景帧
@@ -214,6 +238,7 @@ class CameraControlSource(ControlSource):
 
         self._timestamp_ms += max(1, int(elapsed * 1000)) or 33
         result = self._landmarker.detect_for_video(image, self._timestamp_ms)
+        self.stats["detect"] += 1
 
         poses = getattr(result, "pose_landmarks", None)
         if not poses:
@@ -225,8 +250,11 @@ class CameraControlSource(ControlSource):
                 (lm.x, lm.y, float(getattr(lm, "visibility", 1.0))) for lm in pose
             ]
             step_dt = max(elapsed, 1 / 60.0)
+            world_poses = getattr(result, "pose_world_landmarks", None)
+            world = world_poses[0] if world_poses else None
+
             self._update_position(pose, frame.shape[1], frame.shape[0], step_dt)
-            self._update_elbow(pose, frame.shape[1], frame.shape[0], step_dt)
+            self._update_elbow(pose, world, frame.shape[1], frame.shape[0], step_dt)
 
         with self._lock:
             self._latest = self._state()
@@ -301,12 +329,20 @@ class CameraControlSource(ControlSource):
         # 供 View 绘制眼睛关节点
         self._eye_points = list(zip(xs, ys))
 
-        # 不看手肘时，用眼睛高度的起伏来统计俯卧撑次数
+        # 关闭手肘检测时，才退化为按头部升降轨迹计数
         if not self._elbow_enabled:
             self._height_counter.update(eye_y, dt)
 
-    def _update_elbow(self, pose: Sequence, w: int, h: int, dt: float) -> None:
-        """同时输出左右两条手臂（肩-肘-腕），并用更清晰的那条算夹角。"""
+    def _update_elbow(self, pose: Sequence, world, w: int, h: int, dt: float) -> None:
+        """计算手肘夹角。
+
+        可靠性措施（按顺序生效）：
+          1. 三个关键点必须都在画面内；
+          2. 手臂在画面里的跨度要够大，太远的手臂不采信；
+          3. 优先使用 world landmarks 的 3D 坐标，减少透视误差；
+          4. 相邻两帧跳变超过阈值视为误检，直接丢弃；
+          5. 输出前做指数平滑，并保持侧别稳定，避免左右手来回跳。
+        """
         if not self._elbow_enabled:
             self._arm_chains = []
             return
@@ -314,41 +350,70 @@ class CameraControlSource(ControlSource):
         def inside(x: float, y: float) -> bool:
             return -0.02 <= x <= 1.02 and -0.02 <= y <= 1.02
 
+        sides = (self.LEFT_ARM, self.RIGHT_ARM)
         chains = []
-        best_vis = -1.0
-        best_pts = None
+        candidates = []
 
-        for ids in (self.LEFT_ARM, self.RIGHT_ARM):
+        for index, ids in enumerate(sides):
             pts = [(pose[i].x, pose[i].y) for i in ids]
             vis = sum(getattr(pose[i], "visibility", 1.0) for i in ids) / 3.0
-            if all(inside(x, y) for x, y in pts):
-                chains.append(pts)
-            if vis > best_vis:
-                best_vis, best_pts = vis, pts
+            if not all(inside(x, y) for x, y in pts):
+                continue
 
-        # 画面上两条都画（只要是落在画面里的）
+            chains.append(pts)
+            span = math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]) + math.hypot(
+                pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]
+            )
+            if span >= self.min_arm_span and vis >= self.min_visibility:
+                candidates.append((vis, index, pts))
+
         self._arm_chains = chains
 
-        if best_pts is None or best_vis < self.min_visibility:
+        if not candidates:
             self._arm_in_frame = False
             self._elbow_angle = None
             return
 
-        if not all(inside(x, y) for x, y in best_pts):
-            self._arm_in_frame = False
-            self._elbow_angle = None
-            return
+        # 侧别滞回：除非另一侧明显更清晰，否则沿用上一次的手臂
+        candidates.sort(key=lambda c: c[0], reverse=True)
+        best_vis, best_index, best_pts = candidates[0]
+        same_side = next((c for c in candidates if c[1] == self._active_side), None)
+        if same_side is not None and best_vis - same_side[0] < 0.15:
+            best_vis, best_index, best_pts = same_side
+        if best_index != self._active_side:
+            self.stats["side_switch"] += 1
+        self._active_side = best_index
 
         self._arm_in_frame = True
-        (sh_x, sh_y), (el_x, el_y), (wr_x, wr_y) = best_pts
-        aspect = w / max(1, h)
-        angle = angle_at(
-            (sh_x * aspect, sh_y),
-            (el_x * aspect, el_y),
-            (wr_x * aspect, wr_y),
-        )
-        self._elbow_angle = angle
-        self._elbow.update(angle, dt)
+
+        angle = None
+        if world is not None:
+            ids = sides[best_index]
+            try:
+                a = (world[ids[0]].x, world[ids[0]].y, world[ids[0]].z)
+                b = (world[ids[1]].x, world[ids[1]].y, world[ids[1]].z)
+                c = (world[ids[2]].x, world[ids[2]].y, world[ids[2]].z)
+                angle = angle_at_3d(a, b, c)
+            except Exception:
+                angle = None
+
+        if angle is None:
+            (sh_x, sh_y), (el_x, el_y), (wr_x, wr_y) = best_pts
+            aspect = w / max(1, h)
+            angle = angle_at(
+                (sh_x * aspect, sh_y),
+                (el_x * aspect, el_y),
+                (wr_x * aspect, wr_y),
+            )
+
+        # 跳变过大说明这一帧识别错了，丢弃
+        if self._elbow_angle is not None and abs(angle - self._elbow_angle) > self.max_angle_jump:
+            self.stats["dropped"] += 1
+            return
+
+        smoothed = self._smooth_angle.update(angle)
+        self._elbow_angle = smoothed
+        self._elbow.update(smoothed, dt)
 
     # ------------------------------------------------------------------
     def step(self, dt: float, *, up: bool = False, down: bool = False) -> ControlState:
@@ -393,6 +458,8 @@ class CameraControlSource(ControlSource):
         self._height_counter.reset()
         self._smooth_x.reset()
         self._smooth_y.reset()
+        self._smooth_angle.reset()
+        self._active_side = 0
         self._height = 0.5
         self._pointer_x = 0.5
         self._elbow_angle = None
