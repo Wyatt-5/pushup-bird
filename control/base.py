@@ -33,19 +33,15 @@ class ControlState:
     pointer_x: Optional[float] = None
     pointer_y: Optional[float] = None
 
-    # 波浪通道的中心应当对准你的脸（屏幕像素 y；仅摄像头模式有值）
+    # 波浪通道中心（屏幕像素 y；仅摄像头模式有值）
     wave_center_y: Optional[float] = None
 
-    # 参考位置：你静止时脸所在的高度（0~1），准备界面用它画弧形标记
-    reference_y: Optional[float] = None
-
-    # 调试用：检测到的各个眼角/眼睛关键点 (x, y)，0~1
+    # 以下为可视化数据，仅用于在画面上叠加关节点
     eye_points: Optional[Any] = None
+    arm_chains: Optional[Any] = None
+    pose_points: Optional[Any] = None
 
-    # 调试用：肩 / 肘 / 腕 三个关键点 (x, y)，0~1
-    arm_points: Optional[Any] = None
-
-    # 手臂三个点是否都在画面内（不在画面内时手肘角度不可信）
+    # 手臂三点是否都在画面内（不完整时手肘角度不可信）
     arm_in_frame: Optional[bool] = None
 
     # 摄像头原始画面（RGB uint8 数组），供 View 当背景用。

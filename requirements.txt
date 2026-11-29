@@ -1,15 +1,19 @@
-# 摄像头体感模式 + 键盘模式 都需要的依赖（已实测 Python 3.12 / Windows）
+# ===== 必需 =====
+# 游戏本体 + 摄像头姿态识别
 pygame>=2.5.0
-
-# 摄像头体感模式额外需要；mediapipe 1.x 已移除旧 solutions API，
-# 本项目使用 Tasks API，请勿降到 0.10 以下。
 opencv-python>=4.8.0
 mediapipe>=1.2.0,<2
 numpy>=1.24
 
-# 可选：用来查看 DirectShow 设备名（tools/camera_check.py 会用到）
-# pygrabber>=0.2
+# ===== 可选：语音"开始"的回退方案 =====
+# 首选方案用 Windows 自带的 zh-CN 识别器（无需任何依赖）。
+# 只有在系统没有中文识别器时，才会依次回退到下面两条：
+#
+# Vosk 离线模型（需另下 ~42MB 模型：python tools/fetch_vosk_model.py）
+# vosk>=0.3.45
+# Google 在线识别（国内网络通常不可达）
+# SpeechRecognition>=3.10
+# sounddevice>=0.4
 
-# 语音说"开始"（可选，缺少时自动降级为空格键开始）
-SpeechRecognition>=3.10
-sounddevice>=0.4
+# 可选：查看 DirectShow 摄像头设备名（tools/camera_check.py 用到）
+# pygrabber>=0.2

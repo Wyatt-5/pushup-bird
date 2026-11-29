@@ -1,12 +1,12 @@
-"""摄像头自检工具：找出哪个编号是本机真正的摄像头。
+"""摄像头自检工具：确认设备编号与画面是否可用。
 
 用法：
-    python tools/camera_check.py          只检查 config.CAMERA_INDEX（本机是 3 号）
-    python tools/camera_check.py --pose   顺便测一下姿态能不能识别出人
-    python tools/camera_check.py --show   弹窗预览，用来确认哪个编号是笔记本摄像头
-    python tools/camera_check.py --all    扫描 0~4 号（会顺带唤醒手机投屏摄像头，慎用）
+    python tools/camera_check.py          检查 config.CAMERA_INDEX 指向的设备
+    python tools/camera_check.py --pose   额外检测能否识别到人体
+    python tools/camera_check.py --show   弹窗预览，便于确认设备身份
+    python tools/camera_check.py --all    扫描 0~4 号设备
 
-注意：0/1/2 号是手机投屏/虚拟摄像头，本机摄像头是 3 号。
+设备编号与 --camera-index 参数一致，可用 --show 逐个确认后写回 config.py。
 """
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def check_pose(cap):
         )
         found = bool(result.pose_landmarks)
         landmarker.close()
-        return "识别到人体 ✅" if found else "没识别到人（站远一点/调亮一点再试）"
+        return "识别到人体" if found else "未识别到人体（可调整距离或光线后重试）"
     except Exception as exc:  # pragma: no cover
         return f"跳过（{exc}）"
 
@@ -106,7 +106,7 @@ def main() -> int:
                     cap.release()
                 continue
 
-            status = "有画面 ✅"
+            status = "有画面"
             if do_pose:
                 status += "  " + check_pose(cap)
 

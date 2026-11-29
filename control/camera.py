@@ -1,15 +1,16 @@
-"""摄像头体感控制源（MediaPipe Tasks API / Pose Landmarker）。
+"""摄像头控制源（MediaPipe Tasks API / Pose Landmarker）。
 
-AR 式的两类输出：
-  * 摄像头原始画面                -> View 直接当背景贴图
-  * 眼睛位置（水平 + 垂直）        -> 小鸟直接贴在你的眼睛上
-  * 肩/肘/腕夹角                  -> 俯卧撑计数 / 姿势矫正
+产出三类数据：
+  * 摄像头画面      -> View 作为背景
+  * 眼睛坐标        -> 小鸟位置
+  * 肩/肘/腕夹角    -> 手肘角度与俯卧撑计数
 
-几个关键设计：
-  1. 用 model_asset_buffer 而不是 model_asset_path —— MediaPipe 的 C++ 层
-     打不开含中文的路径，本项目正好在"大三上"目录下。
-  2. 读帧 + 推理放后台线程，主循环只取最新结果，避免摄像头 30fps 拖慢游戏。
-  3. 先把画面裁成和窗口一致的比例再检测，这样关键点坐标和背景是对齐的。
+实现要点：
+  1. 模型通过 model_asset_buffer 加载，避免 MediaPipe 的 C++ 层无法处理
+     含中文的文件路径。
+  2. 取帧与推理在后台线程完成，主循环只读取最新结果，
+     避免摄像头 30fps 阻塞渲染。
+  3. 画面先裁剪为与窗口一致的宽高比再检测，保证关键点与背景对齐。
 """
 from __future__ import annotations
 
@@ -82,9 +83,9 @@ class CameraControlSource(ControlSource):
         self._pointer_x: float = 0.5
         self._pointer_y: float = 0.5
         self._wave_center_y: Optional[float] = None
-        self._reference_y: Optional[float] = None
         self._eye_points = []
-        self._arm_points = []
+        self._arm_chains = []
+        self._pose_points = []
         self._arm_in_frame: bool = False
         self._height: float = 0.5
         self._baseline_y: Optional[float] = None
@@ -144,7 +145,7 @@ class CameraControlSource(ControlSource):
         if self._cap is None:
             raise RuntimeError(
                 f"无法打开摄像头（index={self.camera_index}），"
-                "请先运行 python tools/camera_check.py 看看哪个编号可用。"
+                "可用 python tools/camera_check.py 查询正确的设备编号。"
             )
 
         self._stop.clear()
@@ -164,8 +165,8 @@ class CameraControlSource(ControlSource):
                 cap.release()
                 continue
 
-            # 耐心预热：有些摄像头要 1 秒左右才出第一帧真实画面
-            deadline = time.time() + 1.5
+            # 部分设备需要 1~2 秒才输出第一帧有效画面
+            deadline = time.time() + 2.5
             while time.time() < deadline:
                 ok, frame = cap.read()
                 if ok and frame is not None and float(frame.mean()) > 1.0:
@@ -220,6 +221,9 @@ class CameraControlSource(ControlSource):
         else:
             self._pose_seen = True
             pose = poses[0]
+            self._pose_points = [
+                (lm.x, lm.y, float(getattr(lm, "visibility", 1.0))) for lm in pose
+            ]
             step_dt = max(elapsed, 1 / 60.0)
             self._update_position(pose, frame.shape[1], frame.shape[0], step_dt)
             self._update_elbow(pose, frame.shape[1], frame.shape[0], step_dt)
@@ -282,16 +286,19 @@ class CameraControlSource(ControlSource):
             eye_y = clamp(0.5 + self.gain * (eye_y - 0.5), 0.0, 1.0)
         self._pointer_y = eye_y
 
-        # 波浪通道的中心对准"你静止时脸所在的高度"，
-        # 这样不管摄像头怎么摆，缝隙都会出现在你脸附近，游戏才玩得下去。
+        # 缓慢跟踪头部静止高度，供"缝隙中心跟随头部"模式使用
         if self._baseline_y is None:
             self._baseline_y = eye_y
         else:
             self._baseline_y += 0.01 * (eye_y - self._baseline_y)
-        self._wave_center_y = self._baseline_y * config.SCREEN_H
-        self._reference_y = self._baseline_y
 
-        # 调试：把 6 个眼角/眼睛关键点记下来，View 可以画出来
+        # 缝隙中心：True 时跟随头部高度，False 时固定在屏幕中线
+        if getattr(config, "WAVE_CENTER_FOLLOWS_FACE", False):
+            self._wave_center_y = self._baseline_y * config.SCREEN_H
+        else:
+            self._wave_center_y = None
+
+        # 供 View 绘制眼睛关节点
         self._eye_points = list(zip(xs, ys))
 
         # 不看手肘时，用眼睛高度的起伏来统计俯卧撑次数
@@ -299,40 +306,46 @@ class CameraControlSource(ControlSource):
             self._height_counter.update(eye_y, dt)
 
     def _update_elbow(self, pose: Sequence, w: int, h: int, dt: float) -> None:
+        """同时输出左右两条手臂（肩-肘-腕），并用更清晰的那条算夹角。"""
         if not self._elbow_enabled:
+            self._arm_chains = []
             return
 
-        side = None
-        best_vis = 0.0
-        for ids in (self.LEFT_ARM, self.RIGHT_ARM):
-            vis = sum(getattr(pose[i], "visibility", 1.0) for i in ids) / 3.0
-            if vis > best_vis:
-                best_vis, side = vis, ids
+        def inside(x: float, y: float) -> bool:
+            return -0.02 <= x <= 1.02 and -0.02 <= y <= 1.02
 
-        if side is None or best_vis < self.min_visibility:
-            self._arm_points = []
+        chains = []
+        best_vis = -1.0
+        best_pts = None
+
+        for ids in (self.LEFT_ARM, self.RIGHT_ARM):
+            pts = [(pose[i].x, pose[i].y) for i in ids]
+            vis = sum(getattr(pose[i], "visibility", 1.0) for i in ids) / 3.0
+            if all(inside(x, y) for x, y in pts):
+                chains.append(pts)
+            if vis > best_vis:
+                best_vis, best_pts = vis, pts
+
+        # 画面上两条都画（只要是落在画面里的）
+        self._arm_chains = chains
+
+        if best_pts is None or best_vis < self.min_visibility:
             self._arm_in_frame = False
             self._elbow_angle = None
             return
 
-        sh, el, wr = (pose[i] for i in side)
-        self._arm_points = [(sh.x, sh.y), (el.x, el.y), (wr.x, wr.y)]
-
-        # 只要有任意一个点跑出画面，手肘角度就是瞎算的，直接不采信
-        inside = all(
-            -0.02 <= x <= 1.02 and -0.02 <= y <= 1.02
-            for x, y in self._arm_points
-        )
-        self._arm_in_frame = inside
-        if not inside:
+        if not all(inside(x, y) for x, y in best_pts):
+            self._arm_in_frame = False
             self._elbow_angle = None
             return
 
+        self._arm_in_frame = True
+        (sh_x, sh_y), (el_x, el_y), (wr_x, wr_y) = best_pts
         aspect = w / max(1, h)
         angle = angle_at(
-            (sh.x * aspect, sh.y),
-            (el.x * aspect, el.y),
-            (wr.x * aspect, wr.y),
+            (sh_x * aspect, sh_y),
+            (el_x * aspect, el_y),
+            (wr_x * aspect, wr_y),
         )
         self._elbow_angle = angle
         self._elbow.update(angle, dt)
@@ -366,9 +379,9 @@ class CameraControlSource(ControlSource):
             pointer_x=self._pointer_x,
             pointer_y=self._pointer_y,
             wave_center_y=self._wave_center_y,
-            reference_y=self._reference_y,
             eye_points=self._eye_points,
-            arm_points=self._arm_points if self._elbow_enabled else [],
+            pose_points=self._pose_points,
+            arm_chains=self._arm_chains if self._elbow_enabled else [],
             arm_in_frame=self._arm_in_frame if self._elbow_enabled else None,
             camera_frame=self._frame_rgb,
             camera_frame_seq=self._frame_seq,
@@ -385,8 +398,8 @@ class CameraControlSource(ControlSource):
         self._elbow_angle = None
         self._baseline_y = None
         self._pointer_y = 0.5
-        self._reference_y = None
-        self._arm_points = []
+        self._arm_chains = []
+        self._pose_points = []
         self._arm_in_frame = False
 
     def close(self) -> None:

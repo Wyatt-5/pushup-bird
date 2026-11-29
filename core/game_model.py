@@ -32,6 +32,9 @@ class GameSnapshot:
 
     bird_x: float
     bird_y: float
+    bird_angle: float
+    death_t: float
+    shake: float
     pipes: List[PipeView]
     score: int
     speed: float
@@ -56,6 +59,13 @@ class GameModel:
         self._ar_mode: bool = False
         self._wave_center: float = None
 
+        # 死亡动画
+        self.dying: bool = False
+        self.death_t: float = 0.0
+        self.death_vy: float = 0.0
+        self.bird_angle: float = 0.0
+        self.shake_t: float = 0.0
+
     # ------------------------------------------------------------------
     # 几何
     # ------------------------------------------------------------------
@@ -74,9 +84,9 @@ class GameModel:
         )
 
     def _gap_limits(self):
-        """缝隙中心允许的范围。
+        """缝隙中心允许的取值范围。
 
-        AR 模式下没有地面，可以用满整个屏幕，让缝隙围绕你的脸摆动。
+        AR 模式不绘制地面，可使用的纵向空间更大。
         """
         half = config.GAP_HEIGHT / 2.0
         if self._ar_mode:
@@ -85,7 +95,7 @@ class GameModel:
         return config.GAP_CENTER_MIN, config.GAP_CENTER_MAX
 
     def gap_center(self, world_x: float) -> float:
-        """缝隙中心随世界坐标做固定正弦摆动 —— 这就是"上上下下的通道"。"""
+        """缝隙中心随世界坐标做正弦摆动，形成上下起伏的通道。"""
         center = self._wave_center if self._wave_center is not None else config.GAP_CENTER_MID
         raw = center + self.amplitude * math.sin(
             2.0 * math.pi * world_x / config.WAVE_LENGTH
@@ -111,6 +121,8 @@ class GameModel:
         wave_center: float = None,
     ) -> None:
         if self.game_over:
+            # 结束后只推进"撞晕 -> 弹跳 -> 坠落"的动画
+            self._update_death(dt)
             return
         self._target_height = clamp(target_height, 0.0, 1.0)
         self._ar_mode = pointer_y is not None
@@ -150,6 +162,37 @@ class GameModel:
         self._check_collisions()
         self._update_score()
 
+    # ------------------------------------------------------------------
+    # 死亡动画
+    # ------------------------------------------------------------------
+    def _start_death(self) -> None:
+        self.game_over = True
+        self.dying = True
+        self.death_t = 0.0
+        self.death_vy = config.DEATH_BOUNCE_VY
+        self.bird_angle = 0.0
+        self.shake_t = config.SHAKE_SECONDS
+
+    def _update_death(self, dt: float) -> None:
+        if self.shake_t > 0:
+            self.shake_t = max(0.0, self.shake_t - dt)
+
+        # 计时必须一直走：小鸟掉出画面后 dying 会变 False，
+        # 但结算面板还依赖 death_t，不能跟着停。
+        self.death_t += dt
+
+        if not self.dying:
+            return
+
+        self.death_vy += config.DEATH_GRAVITY * dt
+        self.bird.y += self.death_vy * dt
+        self.bird_angle -= config.DEATH_SPIN * dt
+
+        # 一直掉出屏幕下方才算结束（不再停在底部）
+        if self.bird.y - config.BIRD_RADIUS > config.SCREEN_H + config.DEATH_OFFSCREEN_EXTRA:
+            self.dying = False
+            self.death_vy = 0.0
+
     def follow(self, dt: float, pointer_x: float = None, pointer_y: float = None) -> None:
         """准备界面专用：只让小鸟跟着人走，不推进管道/计分。"""
         alpha = 1.0 - math.exp(-config.BIRD_FOLLOW_RATE * dt)
@@ -172,7 +215,7 @@ class GameModel:
         # 上下边界（AR 模式下小鸟跟着眼睛走，不判边界，只有撞柱子才算死）
         if not self._ar_mode:
             if self.bird.y - r < config.TOP_MARGIN or self.bird.y + r > config.SCREEN_H - config.BOTTOM_MARGIN:
-                self.game_over = True
+                self._start_death()
                 return
 
         for p in self.pipes:
@@ -183,7 +226,7 @@ class GameModel:
             gap_top = center - half_gap
             gap_bottom = center + half_gap
             if self.bird.y - r < gap_top or self.bird.y + r > gap_bottom:
-                self.game_over = True
+                self._start_death()
                 return
 
     def _update_score(self) -> None:
@@ -202,9 +245,17 @@ class GameModel:
             pipe_views.append(
                 PipeView(screen_x=sx, gap_top=center - half_gap, gap_bottom=center + half_gap)
             )
+        # 震动强度随剩余时间线性衰减，结束后归零
+        if self.shake_t <= 0 or config.SHAKE_SECONDS <= 0:
+            shake = 0.0
+        else:
+            shake = self.shake_t / config.SHAKE_SECONDS
         return GameSnapshot(
             bird_x=self.bird.x,
             bird_y=self.bird.y,
+            bird_angle=self.bird_angle,
+            death_t=self.death_t,
+            shake=shake,
             pipes=pipe_views,
             score=self.score,
             speed=self.speed,

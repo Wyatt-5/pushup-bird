@@ -103,9 +103,14 @@ def main(argv=None) -> int:
         )
         if voice.start():
             presenter.voice = voice
-            print(f"[语音] 已开启：对着麦克风说「{config.VOICE_KEYWORD}」即可开始")
+            backend = {
+                "windows": "Windows 离线引擎",
+                "vosk": "Vosk 离线模型",
+                "google": "Google 在线",
+            }.get(voice.backend, voice.backend)
+            print(f"[语音] 已开启（{backend}）：对着麦克风说「{config.VOICE_KEYWORD}」即可开始")
         else:
-            print(f"[语音] 不可用：{voice.error}")
+            print(f"[语音] 不可用：{voice.error}（用空格键开始即可）")
 
     try:
         presenter.run()

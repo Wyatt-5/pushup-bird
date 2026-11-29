@@ -36,7 +36,7 @@ class SoundManager:
             self.error = f"mixer 初始化失败：{exc}"
             return
 
-        for name in ("hit", "die", "wing", "point"):
+        for name in ("hit", "die", "wing", "point", "gameover"):
             path = os.path.join(AUDIO_DIR, f"{name}.wav")
             if not os.path.exists(path):
                 continue
