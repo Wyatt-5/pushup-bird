@@ -19,11 +19,12 @@ import sys
 import config
 
 
-def build_control(name: str, camera_index: int):
+def build_control(name: str, camera_index: int, camera_rotation: int = config.CAMERA_ROTATION):
     if name == "camera":
         from control.camera import CameraControlSource
 
-        return CameraControlSource(camera_index=camera_index, gain=config.CAMERA_GAIN)
+        return CameraControlSource(camera_index=camera_index, gain=config.CAMERA_GAIN,
+                                   rotation=camera_rotation)
     from control.keyboard import KeyboardControlSource
 
     return KeyboardControlSource()
@@ -66,6 +67,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="俯卧撑小鸟")
     parser.add_argument("--control", choices=["keyboard", "camera"], default="keyboard")
     parser.add_argument("--camera-index", type=int, default=config.CAMERA_INDEX)
+    parser.add_argument("--camera-rotation", type=int, choices=(0, 90, 180, 270),
+                        default=config.CAMERA_ROTATION, help="摄像头画面顺时针旋转角度")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--frames", type=int, default=600)
     parser.add_argument("--no-audio", action="store_true", help="关闭背景音乐与音效")
@@ -92,7 +95,7 @@ def main(argv=None) -> int:
 
         view = PygameView()
 
-    control = build_control(args.control, args.camera_index)
+    control = build_control(args.control, args.camera_index, args.camera_rotation)
 
     sound = SoundManager(
         bgm_volume=config.BGM_VOLUME,

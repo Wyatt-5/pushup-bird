@@ -67,6 +67,9 @@ class GamePresenter:
                 self._restart()
             elif command == "toggle_debug":
                 self.debug_eyes = not self.debug_eyes
+            elif command == "rotate_camera" and not self.started:
+                if self.control.rotate_camera():
+                    self._state = ControlState(mode=self.control.mode, pose_visible=False)
 
     def _on_confirm(self) -> None:
         if self.model.game_over:

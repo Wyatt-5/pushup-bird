@@ -69,8 +69,13 @@ class CameraControlSource(ControlSource):
         down_angle: float = 95.0,
         min_arm_span: float = 0.12,
         max_angle_jump: float = 40.0,
+        rotation: int = 0,
     ) -> None:
+        if rotation not in (0, 90, 180, 270):
+            raise ValueError("rotation must be 0, 90, 180 or 270")
         self.camera_index = camera_index
+        self._requested_rotation = rotation
+        self._frame_rotation = rotation
         self.mirror = mirror
         self.min_visibility = min_visibility
         self.min_arm_span = min_arm_span
@@ -217,15 +222,38 @@ class CameraControlSource(ControlSource):
             return
 
         cv2 = self._cv2
+        with self._lock:
+            rotation = self._requested_rotation
+            rotation_changed = rotation != self._frame_rotation
+        if rotation_changed:
+            self.reset()
+            self._pose_seen = False
+            self._eye_points = []
+            self._wave_center_y = None
+
+        rotation_codes = {
+            90: cv2.ROTATE_90_CLOCKWISE,
+            180: cv2.ROTATE_180,
+            270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+        }
+        if rotation:
+            frame = cv2.rotate(frame, rotation_codes[rotation])
         if self.mirror:
             frame = cv2.flip(frame, 1)
 
-        # 先裁成和窗口一致的比例，保证关键点坐标和背景对齐
-        frame = self._crop_to_window(frame)
-        self._update_background(frame)
+        # 竖幅画面加侧边留白，以免裁掉头或手臂。
+        h, w = frame.shape[:2]
+        if rotation in (90, 270) and h > w:
+            padding = max(0, round(h * config.SCREEN_W / config.SCREEN_H) - w)
+            frame = cv2.copyMakeBorder(frame, 0, 0, padding // 2, padding - padding // 2,
+                                       cv2.BORDER_CONSTANT)
+        else:
+            frame = self._crop_to_window(frame)
 
         self._frame_index += 1
-        if self.detect_interval > 1 and (self._frame_index % self.detect_interval) != 0:
+        if not rotation_changed and self._frame_index % self.detect_interval != 0:
+            with self._lock:
+                self._update_background(frame)
             return
 
         image = self._to_mediapipe_image(frame)
@@ -257,7 +285,9 @@ class CameraControlSource(ControlSource):
             self._update_elbow(pose, world, frame.shape[1], frame.shape[0], step_dt)
 
         with self._lock:
+            self._update_background(frame)
             self._latest = self._state()
+            self._frame_rotation = rotation
 
     # ------------------------------------------------------------------
     def _crop_to_window(self, frame):
@@ -419,12 +449,19 @@ class CameraControlSource(ControlSource):
     def step(self, dt: float, *, up: bool = False, down: bool = False) -> ControlState:
         """非阻塞：直接返回后台线程算好的最新结果。"""
         with self._lock:
+            if self._requested_rotation != self._frame_rotation:
+                return ControlState(mode=self.mode, pose_visible=False)
             state = self._latest
             if self._frame_rgb is not None:
                 state.camera_frame = self._frame_rgb
                 state.camera_frame_seq = self._frame_seq
         state.mode = self.mode
         return state
+
+    def rotate_camera(self) -> bool:
+        with self._lock:
+            self._requested_rotation = (self._requested_rotation + 90) % 360
+        return True
 
     def _state(self) -> ControlState:
         if self._elbow_enabled:

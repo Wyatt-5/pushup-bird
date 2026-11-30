@@ -145,6 +145,8 @@ class TkView:
             self._commands.append("restart")
         elif key == "F1":
             self._commands.append("toggle_debug")
+        elif key == "F2":
+            self._commands.append("rotate_camera")
 
     def _on_key_release(self, event) -> None:
         self._held.discard(event.keysym)

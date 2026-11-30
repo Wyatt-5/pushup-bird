@@ -100,6 +100,8 @@ class PygameView:
                     commands.append("restart")
                 elif event.key == pygame.K_F1:
                     commands.append("toggle_debug")
+                elif event.key == pygame.K_F2:
+                    commands.append("rotate_camera")
                 elif event.key == pygame.K_TAB:
                     self.dashboard = not self.dashboard
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -646,6 +648,9 @@ class PygameView:
         self._rule(panel.x + 40, panel.right - 40, panel.y + 314)
         self._text("Tab 切换专业模式    F1 关节点    ESC 退出", self.font_small,
                    (cx, panel.y + 340), TEXT_MUTED)
+        if hud.get("mode", "").startswith("摄像头"):
+            self._text("F2 旋转摄像头 90°", self.font_small,
+                       (cx, panel.y + 370), TEXT_MUTED)
 
     def _draw_countdown(self, hud: Dict) -> None:
         panel = pygame.Rect(0, 0, 220, 220)

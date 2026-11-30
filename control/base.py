@@ -71,5 +71,9 @@ class ControlSource(ABC):
     def reset(self) -> None:
         """重新开始一局时重置内部状态。默认无操作。"""
 
+    def rotate_camera(self) -> bool:
+        """请求顺时针旋转摄像头 90°，返回是否支持。"""
+        return False
+
     def close(self) -> None:
         """释放资源。默认无操作。"""

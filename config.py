@@ -56,6 +56,7 @@ PUSHUP_MIN_INTERVAL: float = 0.30
 # ---------------- 摄像头 ----------------
 # 可通过 tools/camera_check.py 查询本机可用的设备编号
 CAMERA_INDEX: int = 0
+CAMERA_ROTATION: int = 0  # 顺时针旋转角度：0、90、180、270
 
 # 姿态模型精度：lite（最快）/ full（更准）/ heavy（最准，较慢）
 POSE_MODEL: str = "full"
